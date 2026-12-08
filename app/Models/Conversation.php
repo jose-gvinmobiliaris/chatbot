@@ -37,4 +37,10 @@ class Conversation extends Model
     {
         return $this->hasMany(Message::class);
     }
+
+
+    public function crmLeadSyncs(): HasMany
+    {
+        return $this->hasMany(CrmLeadSync::class);
+    }
 }

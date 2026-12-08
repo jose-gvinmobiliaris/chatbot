@@ -40,4 +40,10 @@ return [
         ],
     ],
 
+    'dbhub' => [
+        'url' => env('DBHUB_API_URL'),
+        'key' => env('DBHUB_API_KEY'),
+        'timeout' => 15,
+    ],
+
 ];

@@ -140,8 +140,21 @@ class ChatController extends Controller
     {
         $validated = $request->validate([
             'token' => ['required', 'string', 'size:64'],
-            'phone' => ['required', 'string', 'min:9', 'max:20'],
-            'email' => ['required', 'email:rfc', 'max:255'],
+
+            'phone' => [
+                'nullable',
+                'required_without:email',
+                'string',
+                'min:9',
+                'max:20',
+            ],
+
+            'email' => [
+                'nullable',
+                'required_without:phone',
+                'email:rfc',
+                'max:255',
+            ],
         ]);
 
         $conversation = $this->getActiveConversation(
@@ -158,8 +171,8 @@ class ChatController extends Controller
         try {
             $result = $this->chatService->captureContactDetails(
                 $conversation,
-                trim($validated['phone']),
-                strtolower(trim($validated['email']))
+                trim($validated['phone'] ?? ''),
+                strtolower(trim($validated['email'] ?? ''))
             );
 
             return response()->json($result);
@@ -185,6 +198,7 @@ class ChatController extends Controller
             ], 500);
         }
     }
+
 
     public function close(Request $request): JsonResponse
     {

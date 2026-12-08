@@ -14,7 +14,8 @@ class ChatService
         private LeadService $leadService,
         private ConversationService $conversationService,
         private MessageService $messageService,
-        private WordPressProjectService $wordpressProjects
+        private WordPressProjectService $wordpressProjects,
+        private CrmLeadSyncService $crmLeadSyncService
     ) {}
 
     public function start(?string $token = null): array
@@ -72,6 +73,10 @@ class ChatService
         });
     }
 
+    /**
+     * Registrar los datos de contacto y activar
+     * la sincronización de oportunidades con DBHub.
+     */
     public function captureContactDetails(
         Conversation $conversation,
         string $phone,
@@ -86,24 +91,50 @@ class ChatService
 
         $data = $conversation->flow_data ?? [];
 
+        $name = trim((string) ($data['lead_name'] ?? ''));
+        $phone = trim($phone);
+        $email = strtolower(trim($email));
+
+        if ($name === '') {
+            throw new InvalidArgumentException(
+                'No se ha registrado el nombre del contacto.'
+            );
+        }
+
+        if ($phone === '' && $email === '') {
+            throw new InvalidArgumentException(
+                'Debes proporcionar al menos un teléfono o correo electrónico.'
+            );
+        }
+
         // Registrar el lead y vincularlo con la conversación.
         $this->registerLead($conversation, [
-            'name' => $data['lead_name'] ?? null,
-            'phone' => $phone,
-            'email' => strtolower(trim($email)),
+            'name' => $name,
+            'phone' => $phone !== '' ? $phone : null,
+            'email' => $email !== '' ? $email : null,
         ]);
 
-        // Guardar los datos capturados en la conversación.
+        // Guardar los datos capturados.
         $data['lead_phone'] = $phone;
-        $data['lead_email'] = strtolower(trim($email));
+        $data['lead_email'] = $email;
 
         $conversation->flow_data = $data;
 
-        return $this->reply(
+        // Completar primero el flujo del chatbot.
+        $response = $this->reply(
             $conversation,
             '¡Muchas gracias! Hemos registrado tus datos y tu interés. Un asesor de GV Inmobiliaria se comunicará contigo pronto.',
             'completed'
         );
+
+        // Crear y despachar las sincronizaciones pendientes.
+        // Se sincronizarán todos los proyectos asociados
+        // a esta conversación.
+        $this->crmLeadSyncService->syncConversationProjects(
+            $conversation
+        );
+
+        return $response;
     }
 
     public function sendMessage(
@@ -123,6 +154,9 @@ class ChatService
         return $this->wordpressProjects->recommend($filters);
     }
 
+    /**
+     * Registrar el interés en un proyecto de WordPress.
+     */
     public function registerProjectInterest(
         Conversation $conversation,
         int $wordpressProjectId
@@ -132,7 +166,7 @@ class ChatService
         );
 
         if (!$project) {
-            throw new \InvalidArgumentException(
+            throw new InvalidArgumentException(
                 'El proyecto seleccionado no existe en WordPress.'
             );
         }
@@ -143,6 +177,15 @@ class ChatService
             'created_at' => now(),
             'updated_at' => now(),
         ]);
+
+        // Si el contacto ya está registrado, se activa
+        // la sincronización del proyecto.
+        // Si todavía no hay contacto, el servicio no
+        // enviará nada. Se sincronizará al completar
+        // los datos de contacto.
+        $this->crmLeadSyncService->syncConversationProjects(
+            $conversation
+        );
     }
 
     /**
@@ -164,6 +207,7 @@ class ChatService
                 if ($content === '1') {
                     $conversation->flow_state = 'select_district';
                     $conversation->flow_data = [];
+
                     return $this->reply(
                         $conversation,
                         '¿En qué distrito estás buscando un inmueble? Escríbeme el nombre del distrito.'
@@ -289,7 +333,6 @@ class ChatService
                 );
 
             case 'capture_phone':
-
                 return $this->reply(
                     $conversation,
                     'Para completar tu registro, utiliza el formulario e ingresa tu número de celular y correo electrónico.'
@@ -342,6 +385,9 @@ class ChatService
         ], $extra);
     }
 
+    /**
+     * Seleccionar un proyecto de los resultados recomendados.
+     */
     public function selectProject(
         Conversation $conversation,
         int $wordpressProjectId
