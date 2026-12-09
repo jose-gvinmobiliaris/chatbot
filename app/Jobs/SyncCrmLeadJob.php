@@ -107,6 +107,15 @@ class SyncCrmLeadJob implements ShouldQueue
                     $flowData['district'];
             }
 
+            // Identificar solicitudes directas de asesoría
+            // cuando no existe un proyecto seleccionado.
+            if ($sync->wordpress_project_id === null) {
+                $interest['message'] =
+                    'Solicitud de contacto directo con un asesor. '
+                    . 'El interesado no seleccionó un proyecto específico '
+                    . 'durante la conversación.';
+            }
+
             if (!empty($interest)) {
                 $payload['interest'] = $interest;
             }
