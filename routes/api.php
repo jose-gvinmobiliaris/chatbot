@@ -6,6 +6,9 @@ use App\Http\Controllers\Api\LeadController;
 use App\Http\Controllers\Api\ProjectController;
 use App\Http\Controllers\Api\FaqController;
 use App\Http\Controllers\Api\ProjectInterestController;
+use App\Http\Controllers\Api\LeadCaptureController;
+
+Route::post('/leads', [LeadCaptureController::class, 'store']);
 
 Route::prefix('chat')->group(function () {
 
