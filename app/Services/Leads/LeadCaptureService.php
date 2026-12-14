@@ -18,16 +18,27 @@ class LeadCaptureService
 
     public function capture(array $data): LeadSubmission
     {
-        // 1. Identificar o crear el contacto.
         $lead = $this->identityService->findOrCreate(
             $data['contact']
         );
 
-        // 2. Crear la solicitud local.
         $submission = DB::transaction(function () use ($lead, $data) {
 
             $submissionData = $data['submission'];
+            $contactData = $data['contact'];
             $consent = $data['consent'];
+
+            // Guardamos también el documento en la solicitud
+            // para conservar los datos originales de cada envío.
+            $answers = $submissionData['answers'] ?? [];
+
+            if (!empty($contactData['document_type'])) {
+                $answers['document_type'] = $contactData['document_type'];
+            }
+
+            if (!empty($contactData['document_number'])) {
+                $answers['document_number'] = $contactData['document_number'];
+            }
 
             $submission = LeadSubmission::create([
                 'lead_id' => $lead->id,
@@ -36,7 +47,7 @@ class LeadCaptureService
                 'intent' => $submissionData['intent'],
                 'project_code' => $submissionData['project_code'] ?? null,
                 'property_type' => $submissionData['property_type'] ?? null,
-                'answers' => $submissionData['answers'] ?? [],
+                'answers' => $answers,
                 'privacy_policy' => $consent['privacy_policy'],
                 'terms_and_conditions' => $consent['terms_and_conditions'],
                 'accepted_at' => now(),
@@ -46,19 +57,11 @@ class LeadCaptureService
                 'sync_status' => 'pending',
             ]);
 
-            // 3. Asignar roles sin duplicarlos.
-            $roleCodes = $submissionData['roles'] ?? [];
-
-            foreach (array_unique($roleCodes) as $roleCode) {
+            // Asignar roles sin duplicar relaciones.
+            foreach (array_unique($submissionData['roles'] ?? []) as $roleCode) {
                 $role = LeadRole::where('code', $roleCode)
                     ->where('is_active', true)
-                    ->first();
-
-                if (!$role) {
-                    throw new \InvalidArgumentException(
-                        "El rol comercial '{$roleCode}' no existe o está inactivo."
-                    );
-                }
+                    ->firstOrFail();
 
                 $lead->roles()->syncWithoutDetaching([$role->id]);
             }
@@ -66,7 +69,7 @@ class LeadCaptureService
             return $submission;
         });
 
-        // 4. Intentar sincronizar con DBHub.
+        // Sincronización independiente del registro local.
         $this->synchronize($submission);
 
         return $submission->fresh();
@@ -80,8 +83,7 @@ class LeadCaptureService
             $submission->loadMissing('lead');
 
             $lead = $submission->lead;
-
-            $message = $this->buildInterestMessage($submission);
+            $answers = $submission->answers ?? [];
 
             $payload = [
                 'external_id' => $submission->external_id,
@@ -90,6 +92,8 @@ class LeadCaptureService
                     'full_name' => $lead->name,
                     'phone' => $lead->phone,
                     'email' => $lead->email,
+                    'document_type' => $answers['document_type'] ?? null,
+                    'document_number' => $answers['document_number'] ?? null,
                 ],
 
                 'source' => [
@@ -103,7 +107,12 @@ class LeadCaptureService
                 'interest' => [
                     'project_code' => $submission->project_code,
                     'property_type' => $submission->property_type,
-                    'message' => $message,
+                    'location' => $answers['location'] ?? null,
+                    'district' => $answers['district'] ?? null,
+                    'preferred_call_time' => $this->formatPreferredCallTime(
+                        $answers['preferred_call_time'] ?? null
+                    ),
+                    'message' => $this->buildInterestMessage($submission),
                 ],
 
                 'consent' => [
@@ -112,20 +121,23 @@ class LeadCaptureService
                     'accepted_at' => $submission->accepted_at?->toIso8601String(),
                 ],
 
-                'schema_version' => '1.0',
+                'schema_version' => '1.1',
             ];
 
             $response = $this->dbHubService->createLeadReference($payload);
 
+            $dbhubId = $response['id']
+                ?? $response['data']['id']
+                ?? null;
+
             $submission->update([
                 'sync_status' => 'synced',
-                'dbhub_lead_id' => isset($response['data']['id'])
-                    ? (string) $response['data']['id']
-                    : (isset($response['id']) ? (string) $response['id'] : null),
+                'dbhub_lead_id' => $dbhubId !== null
+                    ? (string) $dbhubId
+                    : null,
                 'synced_at' => now(),
                 'last_sync_error' => null,
             ]);
-
         } catch (Throwable $exception) {
 
             report($exception);
@@ -143,14 +155,98 @@ class LeadCaptureService
 
     private function buildInterestMessage(LeadSubmission $submission): string
     {
-        $details = [
-            'Intención: ' . $submission->intent,
-            'Respuestas: ' . json_encode(
-                $submission->answers ?? [],
-                JSON_UNESCAPED_UNICODE
-            ),
+        $answers = $submission->answers ?? [];
+
+        $labels = [
+            'budget' => 'Presupuesto',
+            'investment_goal' => 'Objetivo de inversión',
+            'investment_period' => 'Periodo de inversión',
+            'family_size' => 'Integrantes de la familia',
+            'occupation' => 'Ocupación',
+            'message' => 'Mensaje del interesado',
+            'district' => 'Distrito',
+            'location' => 'Ubicación',
+            'preferred_call_time' => 'Horario preferido de llamada',
         ];
 
+        $details = [];
+
+        $details[] = 'Intención: ' . $submission->intent;
+
+        if ($submission->project_code) {
+            $details[] = 'Proyecto: ' . $submission->project_code;
+        }
+
+        if ($submission->property_type) {
+            $details[] = 'Tipo de inmueble: ' . $submission->property_type;
+        }
+
+        foreach ($answers as $key => $value) {
+
+            // Estos datos ya se envían como campos estructurados.
+            if (in_array($key, [
+                'document_type',
+                'document_number',
+                'district',
+                'location',
+                'preferred_call_time',
+                'message',
+            ], true)) {
+                continue;
+            }
+
+            if (is_array($value)) {
+                $value = implode(', ', array_map(
+                    fn($item) => is_scalar($item)
+                        ? (string) $item
+                        : json_encode($item, JSON_UNESCAPED_UNICODE),
+                    $value
+                ));
+            }
+
+            if (!is_scalar($value) || $value === '') {
+                continue;
+            }
+
+            $label = $labels[$key] ?? ucfirst(
+                str_replace('_', ' ', $key)
+            );
+
+            $details[] = $label . ': ' . $value;
+        }
+
+        if (!empty($answers['district'])) {
+            $details[] = 'Distrito: ' . $answers['district'];
+        }
+
+        if (!empty($answers['location'])) {
+            $details[] = 'Ubicación: ' . $answers['location'];
+        }
+
+        if (!empty($answers['preferred_call_time'])) {
+            $details[] = 'Horario preferido de llamada: '
+                . $this->formatPreferredCallTime(
+                    $answers['preferred_call_time']
+                );
+        }
+
+        if (!empty($answers['message'])) {
+            $details[] = 'Mensaje del interesado: '
+                . $answers['message'];
+        }
+
         return implode("\n", $details);
+    }
+
+
+    private function formatPreferredCallTime(?string $value): string
+    {
+        $options = [
+            'morning' => 'Mañana (9:00 a. m. - 12:00 p. m.)',
+            'afternoon' => 'Tarde (12:00 p. m. - 5:00 p. m.)',
+            'evening' => 'Noche (5:00 p. m. - 7:00 p. m.)',
+        ];
+
+        return $options[$value] ?? ($value ?? '');
     }
 }
