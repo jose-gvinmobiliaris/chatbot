@@ -28,6 +28,24 @@ class LeadCaptureService
             $contactData = $data['contact'];
             $consent = $data['consent'];
 
+            // Contexto comercial automático para campañas específicas.
+            if (
+                ($submissionData['form_id'] ?? null)
+                === 'gv-bono-dolares-dic26'
+            ) {
+                $submissionData['landing_page'] =
+                    'https://gyvinmobiliaria.com/bono-lotes-huancayo/';
+
+                $answers = $submissionData['answers'] ?? [];
+
+                $answers['campaign'] = 'Bono de US$ 1,000';
+
+                $answers['internal_context'] =
+                    'Este cliente viene desde la landing page de Bono de US$ 1,000.';
+
+                $submissionData['answers'] = $answers;
+            }
+
             // Guardamos también el documento en la solicitud
             // para conservar los datos originales de cada envío.
             $answers = $submissionData['answers'] ?? [];
@@ -167,6 +185,8 @@ class LeadCaptureService
             'district' => 'Distrito',
             'location' => 'Ubicación',
             'preferred_call_time' => 'Horario preferido de llamada',
+            'campaign' => 'Campaña comercial',
+            'internal_context' => 'Procedencia comercial',
         ];
 
         $details = [];
